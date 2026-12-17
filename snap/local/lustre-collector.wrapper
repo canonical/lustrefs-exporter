@@ -1,0 +1,4 @@
+#!/bin/bash -e
+export PATH="${SNAP}/usr/sbin:${SNAP}/usr/bin:${SNAP}/sbin:${SNAP}/bin:${PATH}"
+
+exec "${SNAP}/bin/lustre-collector" "$@"

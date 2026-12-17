@@ -1,0 +1,16 @@
+#!/bin/sh -e
+# Validate snap configuration and restart the exporter service so that
+# configuration changes are applied automatically.
+
+port="$(snapctl get port 2>/dev/null || true)"
+if [ -n "$port" ]; then
+    case "$port" in
+        *[!0-9]*)
+            echo "ERROR: 'port' must be an integer, got: ${port}"
+            exit 1
+            ;;
+    esac
+fi
+
+# "restart" fails if the service is not currently running, which is fine.
+snapctl restart "${SNAP_INSTANCE_NAME}.lustrefs-exporter" || true
