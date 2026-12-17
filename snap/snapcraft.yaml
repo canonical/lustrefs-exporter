@@ -1,0 +1,171 @@
+name: lustrefs-exporter
+title: LustreFS Exporter
+base: core26
+adopt-info: lustrefs-exporter
+summary: Prometheus exporter for Lustre filesystem metrics
+description: |
+  lustrefs-exporter exports Lustre filesystem and LNet metrics in the
+  Prometheus exposition format. It drives the bundled Lustre 2.17 client
+  tools (`lctl` and `lnetctl`) to scrape kernel statistics from a Lustre
+  client or server node.
+
+  **Requirements**
+
+  The host must have the Lustre client or server kernel modules loaded
+  (Lustre 2.17). The userspace tools are bundled inside the snap and are
+  version-coupled to the host's kernel modules; use the snap channel that
+  matches your Lustre version.
+
+  The snap uses classic confinement. The exporter queries LNet statistics
+  with `lnetctl`, which opens the `/dev/lnet` device, and no snap interface
+  grants access to that device. The snap therefore runs with the access of
+  a normally installed application.
+
+  **How to install the snap:**
+
+     sudo snap install lustrefs-exporter --classic
+
+  The snap starts a service that listens on port `32221` and serves metrics
+  at `http://localhost:32221/metrics`. Jobstats collection can be requested
+  per scrape with the `jobstats` query parameter, e.g.
+  `curl 'localhost:32221/metrics?jobstats=true'`.
+
+  **How to configure the service:**
+
+     # Bind the exporter to a different port
+     sudo snap set lustrefs-exporter port=9100
+
+  The `lustre-collector` command exposes the upstream diagnostic CLI, e.g.
+  `snap run lustrefs-exporter.lustre-collector --format json`.
+
+  **Links**
+
+  Upstream lustrefs-exporter repository
+  https://github.com/nuccitheboss/lustrefs-exporter
+license: MIT
+contact: hpc-ubuntu-group@canonical.com
+issues: https://github.com/nuccitheboss/lustrefs-exporter/issues
+source-code: https://github.com/nuccitheboss/lustrefs-exporter
+grade: devel
+confinement: classic
+
+platforms:
+  amd64:
+  arm64:
+
+apps:
+  lustrefs-exporter:
+    daemon: simple
+    command: bin/lustrefs-exporter.wrapper
+    restart-condition: on-failure
+  lustre-collector:
+    command: bin/lustre-collector.wrapper
+
+parts:
+  patches:
+    source: snap/patches
+    plugin: dump
+    organize:
+      '*': patches/
+    prime:
+      - -*
+
+  lustrefs-exporter:
+    plugin: nil
+    after: [patches]
+    source: .
+    build-snaps:
+      - rustup
+    build-packages:
+      - gcc
+      - git
+      - musl-tools
+      - patch
+    override-pull: |
+      craftctl default
+      VERSION="$(awk -F'"' '/version =/ {print $2; exit}' Cargo.toml)"
+      # Read the git revision from the original project directory: local
+      # sources are copied without VCS metadata into the part's source dir.
+      SNAP_GIT_VERSION="$(git -C "$CRAFT_PROJECT_DIR" rev-parse --short=10 HEAD \
+        2>/dev/null || echo 0)"
+      craftctl set version="${VERSION}+git.${SNAP_GIT_VERSION}"
+    override-build: |
+      craftctl default
+      # Apply vendored upstream patches to the build tree, which is the copy of
+      # the source that is compiled below. A patch that is already applied, for
+      # example once its fix lands upstream, is skipped.
+      for patch in "${CRAFT_STAGE}"/patches/*.patch; do
+        if patch --batch --dry-run --forward --strip 1 --input "$patch" \
+          >/dev/null 2>&1; then
+          echo "Applying $(basename "$patch") ..."
+          patch --batch --forward --strip 1 --input "$patch"
+          echo
+        elif patch --batch --dry-run --forward --reverse --strip 1 \
+          --input "$patch" >/dev/null 2>&1; then
+          echo "$(basename "$patch") is already applied, skipping"
+        else
+          echo "ERROR: $(basename "$patch") does not apply" >&2
+          exit 1
+        fi
+      done
+      case "$(uname -m)" in
+        x86_64)
+          TARGET=x86_64-unknown-linux-musl
+          ;;
+        aarch64)
+          TARGET=aarch64-unknown-linux-musl
+          ;;
+        *)
+          echo "unsupported architecture: $(uname -m)"
+          exit 1
+          ;;
+      esac
+      # Static musl builds must link the C code pulled in by tower-http's
+      # compression-full feature (zstd-sys) against musl, not the host glibc.
+      export CC_x86_64_unknown_linux_musl=musl-gcc
+      export CC_aarch64_unknown_linux_musl=musl-gcc
+      rustup target add "$TARGET"
+      cargo build --release --locked --target "$TARGET" \
+        --package lustrefs-exporter \
+        --package lustre_collector
+      install -Dm755 "target/$TARGET/release/lustrefs-exporter" \
+        "$CRAFT_PART_INSTALL/bin/lustrefs-exporter"
+      install -Dm755 "target/$TARGET/release/lustre_collector" \
+        "$CRAFT_PART_INSTALL/bin/lustre-collector"
+
+  lustre-client:
+    plugin: nil
+    build-attributes: [enable-patchelf]
+    stage-packages:
+      - lustre-client-utils
+    override-build: |
+      craftctl default
+      # Warn on Lustre userspace version drift. This snap is channel-pinned
+      # to Lustre 2.17; other versions may work but are untested.
+      LUSTRE_PKG_VERSION="$(apt-cache policy lustre-client-utils \
+        | awk '/Candidate:/ {print $2}')"
+      case "${LUSTRE_PKG_VERSION}" in
+        2.17*) ;;
+        *)
+          echo "WARNING: expected lustre-client-utils 2.17.x," \
+            "got '${LUSTRE_PKG_VERSION}'." >&2
+          echo "WARNING: this snap is channel-pinned to Lustre 2.17; other userspace" >&2
+          echo "WARNING: versions are untested and may require patching." >&2
+          ;;
+      esac
+    # The exporter only runs `lctl` and `lnetctl`. Stage just those two tools
+    # and their Lustre libraries; everything else in the package, including
+    # the Python and Perl runtimes pulled in by its helper scripts, is left
+    # out. The remaining libraries come from the base snap.
+    stage:
+      - usr/sbin/lctl
+      - usr/sbin/lnetctl
+      - usr/lib/*/liblustreapi.so.1*
+      - usr/lib/*/liblnetconfig.so.4*
+
+  wrappers:
+    plugin: dump
+    source: snap/local
+    organize:
+      lustrefs-exporter.wrapper: bin/
+      lustre-collector.wrapper: bin/

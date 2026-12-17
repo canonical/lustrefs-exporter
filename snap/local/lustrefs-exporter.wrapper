@@ -1,0 +1,5 @@
+#!/bin/bash -e
+export PATH="${SNAP}/usr/sbin:${SNAP}/usr/bin:${SNAP}/sbin:${SNAP}/bin:${PATH}"
+
+PORT="$(snapctl get port 2>/dev/null || true)"
+exec "${SNAP}/bin/lustrefs-exporter" ${PORT:+--port "$PORT"}
